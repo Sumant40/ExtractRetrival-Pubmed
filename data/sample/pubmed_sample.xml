@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+    <PubmedArticle>
+        <MedlineCitation>
+            <PMID>99900001</PMID>
+            <Article>
+                <ArticleTitle>
+                    Example study on artificial intelligence in healthcare
+                </ArticleTitle>
+                <AuthorList>
+                    <Author>
+                        <LastName>Sharma</LastName>
+                        <ForeName>Rahul</ForeName>
+                    </Author>
+                    <Author>
+                        <LastName>Patel</LastName>
+                        <ForeName>Neha</ForeName>
+                    </Author>
+                </AuthorList>
+                <Journal>
+                    <Title>Example Medical Journal</Title>
+                    <JournalIssue>
+                        <PubDate>
+                            <Year>2025</Year>
+                        </PubDate>
+                    </JournalIssue>
+                </Journal>
+                <Abstract>
+                    <AbstractText Label="BACKGROUND">
+                        AI is increasingly used in healthcare.
+                    </AbstractText>
+                    <AbstractText Label="RESULTS">
+                        This example demonstrates XML extraction.
+                    </AbstractText>
+                </Abstract>
+            </Article>
+        </MedlineCitation>
+        <PubmedData>
+            <ArticleIdList>
+                <ArticleId IdType="doi">
+                    10.1234/example.2025
+                </ArticleId>
+            </ArticleIdList>
+        </PubmedData>
+    </PubmedArticle>
+</PubmedArticleSet>
