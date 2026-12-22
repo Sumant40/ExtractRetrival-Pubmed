@@ -84,8 +84,9 @@ def search(query, top_k=5):
 
 if __name__ == "__main__":
 
-    query = (
-        "What molecular mechanisms cause resistance to BTK inhibitors?"
-    )
+    query = input("\nEnter your biomedical question: ").strip()
+
+    if not query:
+     raise ValueError("Query cannot be empty.")
 
     search(query, top_k=5)
