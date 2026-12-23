@@ -1,127 +1,194 @@
 
 import json
 import re
-import torch
-
-from pathlib import Path
 from itertools import combinations
-from transformers import (
-    AutoTokenizer,
-    AutoModelForSequenceClassification
-)
+from pathlib import Path
+
+import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
 
-INPUT_FILE = Path(
-    "data/processed/validated_evidence.jsonl"
-)
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
 
-OUTPUT_FILE = Path(
-    "data/processed/evidence_relationships.jsonl"
-)
+INPUT_FILE = Path("data/processed/validated_evidence.jsonl")
+OUTPUT_FILE = Path("data/processed/evidence_relationships.jsonl")
 
 MODEL_NAME = "cross-encoder/nli-deberta-v3-small"
 
-DEVICE = "cpu"
-
 BATCH_SIZE = 4
+NLI_THRESHOLD = 0.70
 
-# Initial experimental thresholds.
-CONTRADICTION_THRESHOLD = 0.70
-ENTAILMENT_THRESHOLD = 0.70
+COMPARABLE_CATEGORIES = {
+    "molecular_mechanism",
+    "genetic_mutation",
+    "clinical_outcome",
+    "treatment_response"
+}
 
-
+# Generic words that should not count as meaningful
+# biomedical overlap.
 STOPWORDS = {
-    "the", "and", "for", "with", "from", "that",
-    "this", "have", "has", "had", "were", "was",
-    "are", "been", "being", "into", "their", "they",
-    "them", "than", "then", "when", "which", "while",
-    "also", "most", "some", "such", "these", "those",
-    "patients", "study", "studies", "results",
-    "using", "used", "among", "after", "before",
-    "during", "between", "within", "through"
+    "about", "above", "after", "again", "against",
+    "also", "among", "been", "before", "being",
+    "between", "both", "could", "during", "each",
+    "from", "further", "have", "having", "here",
+    "into", "more", "most", "other", "over",
+    "same", "such", "than", "that", "their",
+    "them", "then", "there", "these", "they",
+    "this", "those", "through", "under", "upon",
+    "using", "very", "were", "what", "when",
+    "where", "which", "while", "with", "within",
+    "would", "study", "studies", "result", "results",
+    "conclusion", "conclusions", "patients",
+    "patient", "clinical", "significant",
+    "significantly", "associated", "association",
+    "data", "review", "reviews", "month", "months",
+    "year", "years", "currently", "reported",
+    "reports", "observed", "showed", "demonstrated",
+    "found", "findings", "using", "used"
 }
 
 
-def load_jsonl(path):
+# --------------------------------------------------
+# FILE HANDLING
+# --------------------------------------------------
 
+def load_jsonl(file_path):
     records = []
 
-    with path.open(
-        "r", encoding="utf-8"
-    ) as file:
+    with open(file_path, "r", encoding="utf-8") as file:
+        for line_number, line in enumerate(file, start=1):
 
-        for line in file:
-            records.append(json.loads(line))
+            if not line.strip():
+                continue
+
+            try:
+                records.append(json.loads(line))
+
+            except json.JSONDecodeError as error:
+                print(
+                    f"Skipping invalid JSON at line "
+                    f"{line_number}: {error}"
+                )
 
     return records
 
 
-def extract_terms(text):
+def save_jsonl(records, file_path):
+    file_path.parent.mkdir(parents=True, exist_ok=True)
 
-    tokens = re.findall(
-        r"[a-zA-Z0-9]+",
+    with open(file_path, "w", encoding="utf-8") as file:
+        for record in records:
+            file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+# --------------------------------------------------
+# TEXT PROCESSING
+# --------------------------------------------------
+
+def extract_meaningful_terms(text):
+    """
+    Extract meaningful terms for initial lexical filtering.
+
+    This is a lightweight filter, not biomedical entity
+    recognition.
+    """
+
+    words = re.findall(
+        r"\b[a-zA-Z][a-zA-Z0-9-]{2,}\b",
         text.lower()
     )
 
-    return {
-        token for token in tokens
-        if len(token) > 2 and token not in STOPWORDS
+    meaningful_terms = {
+        word
+        for word in words
+        if word not in STOPWORDS
+        and len(word) >= 4
+        and not word.isdigit()
     }
 
+    return meaningful_terms
+
+
+# --------------------------------------------------
+# CANDIDATE PAIR GENERATION
+# --------------------------------------------------
 
 def find_candidate_pairs(records):
 
-    candidates = []
+    candidate_pairs = []
 
-    for record_a, record_b in combinations(records, 2):
+    for a, b in combinations(records, 2):
 
-        # Do not compare sentences from the same article.
-        if record_a["pmid"] == record_b["pmid"]:
+        # Compare evidence from different publications.
+        if a.get("pmid") == b.get("pmid"):
             continue
 
-        # Only compare records sharing at least one
-        # broad evidence category.
-        categories_a = set(
-            record_a.get("claim_categories", [])
+        # --------------------------------------------------
+        # 1. Comparable category matching
+        # --------------------------------------------------
+
+        categories_a = set(a.get("claim_categories", []))
+        categories_b = set(b.get("claim_categories", []))
+
+        shared_categories = (
+            categories_a
+            & categories_b
+            & COMPARABLE_CATEGORIES
         )
 
-        categories_b = set(
-            record_b.get("claim_categories", [])
-        )
-
-        if not categories_a.intersection(categories_b):
+        if not shared_categories:
             continue
 
-        terms_a = extract_terms(
-            record_a["evidence_text"]
+        # --------------------------------------------------
+        # 2. Meaningful lexical overlap
+        # --------------------------------------------------
+
+        terms_a = extract_meaningful_terms(
+            a.get("evidence_text", "")
         )
 
-        terms_b = extract_terms(
-            record_b["evidence_text"]
+        terms_b = extract_meaningful_terms(
+            b.get("evidence_text", "")
         )
 
-        shared_terms = terms_a.intersection(terms_b)
+        shared_terms = terms_a & terms_b
 
-        # Initial lexical candidate filter.
+        # Require at least two meaningful shared terms.
         if len(shared_terms) < 2:
             continue
 
-        candidates.append({
-            "record_a": record_a,
-            "record_b": record_b,
-            "shared_terms": sorted(shared_terms)
+        candidate_pairs.append({
+            "evidence_a": a["evidence_id"],
+            "evidence_b": b["evidence_id"],
+
+            "pmid_a": a["pmid"],
+            "pmid_b": b["pmid"],
+
+            "text_a": a["evidence_text"],
+            "text_b": b["evidence_text"],
+
+            "shared_terms": sorted(shared_terms),
+            "shared_categories": sorted(shared_categories)
         })
 
-    return candidates
+    return candidate_pairs
 
 
+# --------------------------------------------------
+# NLI LABEL MAPPING
+# --------------------------------------------------
 
 def get_label_indices(model):
+
     id2label = model.config.id2label
 
     label_indices = {}
 
     for index, label in id2label.items():
+
         label = str(label).lower()
 
         if "contradiction" in label:
@@ -133,122 +200,213 @@ def get_label_indices(model):
         elif "neutral" in label:
             label_indices["neutral"] = int(index)
 
-    required_labels = {"contradiction", "entailment", "neutral"}
+    required_labels = {
+        "contradiction",
+        "entailment",
+        "neutral"
+    }
 
     if not required_labels.issubset(label_indices):
+
         raise ValueError(
-            f"Could not identify all NLI labels. "
+            "Could not identify all NLI labels. "
             f"Model id2label: {id2label}"
         )
+
+    print("\nNLI label mapping:")
+    print(label_indices)
 
     return label_indices
 
 
+# --------------------------------------------------
+# NLI MODEL LOADING
+# --------------------------------------------------
 
-def compare_pairs(candidates, tokenizer, model):
+def load_nli_model():
+
+    print("\nLoading NLI model...")
+
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+
+    model = AutoModelForSequenceClassification.from_pretrained(
+        MODEL_NAME
+    )
+
+    model.eval()
+
+    device = torch.device(
+        "cuda" if torch.cuda.is_available() else "cpu"
+    )
+
+    model.to(device)
+
+    print(f"NLI model loaded on: {device}")
+
+    return tokenizer, model, device
+
+
+# --------------------------------------------------
+# NLI COMPARISON
+# --------------------------------------------------
+
+def compare_pairs(
+    candidate_pairs,
+    tokenizer,
+    model,
+    device
+):
 
     results = []
 
-    # Process each candidate pair in both directions.
-    for start in range(0, len(candidates), BATCH_SIZE):
+    label_indices = get_label_indices(model)
 
-        batch = candidates[
+    print("\nComparing evidence pairs...")
+
+    for start in range(0, len(candidate_pairs), BATCH_SIZE):
+
+        batch = candidate_pairs[
             start:start + BATCH_SIZE
         ]
 
-        input_pairs = []
+        # Compare both directions to reduce
+        # sensitivity to premise/hypothesis ordering.
+        text_pairs = []
 
-        for candidate in batch:
+        for pair in batch:
 
-            text_a = candidate["record_a"]["evidence_text"]
-            text_b = candidate["record_b"]["evidence_text"]
+            text_pairs.append((
+                pair["text_a"],
+                pair["text_b"]
+            ))
 
-            input_pairs.append((text_a, text_b))
-            input_pairs.append((text_b, text_a))
+            text_pairs.append((
+                pair["text_b"],
+                pair["text_a"]
+            ))
 
         encoded = tokenizer(
-            input_pairs,
+            text_pairs,
             padding=True,
             truncation=True,
-            max_length=256,
+            max_length=512,
             return_tensors="pt"
         )
 
         encoded = {
-            key: value.to(DEVICE)
+            key: value.to(device)
             for key, value in encoded.items()
         }
 
-        with torch.no_grad():
+        with torch.inference_mode():
 
-            logits = model(**encoded).logits
+            outputs = model(**encoded)
 
             probabilities = torch.softmax(
-                logits,
+                outputs.logits,
                 dim=-1
-            ).cpu()
+            )
 
-        label_indices = get_label_indices(model)
+        probabilities = probabilities.cpu()
 
-        for i, candidate in enumerate(batch):
+        # Process the forward and reverse predictions.
+        for i, pair in enumerate(batch):
 
-            # Average both directions.
-            forward = probabilities[2 * i]
-            reverse = probabilities[2 * i + 1]
+            forward = probabilities[i * 2]
+            reverse = probabilities[i * 2 + 1]
 
-            contradiction = (
-                forward[label_indices["contradiction"]].item()
-                + reverse[label_indices["contradiction"]].item()
-            ) / 2
+            # Average the two directional predictions.
+            averaged = (forward + reverse) / 2
 
-            entailment = (
-                forward[label_indices["entailment"]].item()
-                + reverse[label_indices["entailment"]].item()
-            ) / 2
+            contradiction_score = averaged[
+                label_indices["contradiction"]
+            ].item()
 
-            neutral = (
-                forward[label_indices["neutral"]].item()
-                + reverse[label_indices["neutral"]].item()
-            ) / 2
+            entailment_score = averaged[
+                label_indices["entailment"]
+            ].item()
 
-            if contradiction >= CONTRADICTION_THRESHOLD:
-                relationship = "potential_contradiction"
+            neutral_score = averaged[
+                label_indices["neutral"]
+            ].item()
 
-            elif entailment >= ENTAILMENT_THRESHOLD:
+            # --------------------------------------------------
+            # Relationship classification
+            # --------------------------------------------------
+
+            if contradiction_score >= NLI_THRESHOLD:
+
+                relationship = "NLI_conflict_candidate"
+
+            elif entailment_score >= NLI_THRESHOLD:
+
                 relationship = "potential_agreement"
 
             else:
+
                 relationship = "unresolved"
 
-            record_a = candidate["record_a"]
-            record_b = candidate["record_b"]
-
-            results.append({
-
-                "evidence_a": record_a["evidence_id"],
-                "evidence_b": record_b["evidence_id"],
-
-                "pmid_a": record_a["pmid"],
-                "pmid_b": record_b["pmid"],
-
-                "text_a": record_a["evidence_text"],
-                "text_b": record_b["evidence_text"],
-
-                "shared_terms": candidate["shared_terms"],
+            result = {
+                **pair,
 
                 "relationship": relationship,
 
                 "scores": {
-                    "contradiction": contradiction,
-                    "entailment": entailment,
-                    "neutral": neutral
+                    "contradiction": contradiction_score,
+                    "entailment": entailment_score,
+                    "neutral": neutral_score
                 },
 
                 "requires_human_review": True
-            })
+            }
+
+            results.append(result)
+
+        completed = min(
+            start + BATCH_SIZE,
+            len(candidate_pairs)
+        )
+
+        print(
+            f"Processed {completed}/"
+            f"{len(candidate_pairs)} candidate pairs"
+        )
 
     return results
 
+
+# --------------------------------------------------
+# SUMMARY
+# --------------------------------------------------
+
+def print_summary(results):
+
+    contradictions = sum(
+        1 for r in results
+        if r["relationship"] == "NLI_conflict_candidate"
+    )
+
+    agreements = sum(
+        1 for r in results
+        if r["relationship"] == "potential_agreement"
+    )
+
+    unresolved = sum(
+        1 for r in results
+        if r["relationship"] == "unresolved"
+    )
+
+    print("\nEvidence comparison completed.")
+
+    print(f"Pairs evaluated: {len(results)}")
+    print(f"Potential contradictions: {contradictions}")
+    print(f"Potential agreements: {agreements}")
+    print(f"Unresolved pairs: {unresolved}")
+
+
+# --------------------------------------------------
+# MAIN
+# --------------------------------------------------
 
 def main():
 
@@ -256,83 +414,46 @@ def main():
 
     records = load_jsonl(INPUT_FILE)
 
-    records = [
-        record for record in records
-        if record.get("validation", {}).get("is_valid")
+    valid_records = [
+        record
+        for record in records
+        if record.get("validation", {}).get("is_valid", False)
     ]
 
-    print("Valid evidence records:", len(records))
+    print(
+        f"Valid evidence records: {len(valid_records)}"
+    )
 
     print("\nGenerating candidate pairs...")
 
-    candidates = find_candidate_pairs(records)
+    candidates = find_candidate_pairs(valid_records)
 
-    print("Candidate pairs:", len(candidates))
+    print(f"Candidate pairs: {len(candidates)}")
 
     if not candidates:
-        print("No candidate pairs found.")
+
+        print(
+            "No candidate pairs found. "
+            "Check category and lexical filtering."
+        )
+
+        save_jsonl([], OUTPUT_FILE)
         return
 
-    print("\nLoading NLI model...")
-
-    tokenizer = AutoTokenizer.from_pretrained(
-        MODEL_NAME
-    )
-
-    model = AutoModelForSequenceClassification.from_pretrained(
-        MODEL_NAME
-    )
-
-    model.to(DEVICE)
-    model.eval()
-
-    print("\nComparing evidence pairs...")
+    tokenizer, model, device = load_nli_model()
 
     results = compare_pairs(
         candidates,
         tokenizer,
-        model
+        model,
+        device
     )
 
-    OUTPUT_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    save_jsonl(results, OUTPUT_FILE)
 
-    with OUTPUT_FILE.open(
-        "w", encoding="utf-8"
-    ) as file:
+    print_summary(results)
 
-        for result in results:
-
-            file.write(
-                json.dumps(
-                    result,
-                    ensure_ascii=False
-                ) + "\n"
-            )
-
-    conflicts = sum(
-        r["relationship"] == "potential_contradiction"
-        for r in results
-    )
-
-    agreements = sum(
-        r["relationship"] == "potential_agreement"
-        for r in results
-    )
-
-    unresolved = sum(
-        r["relationship"] == "unresolved"
-        for r in results
-    )
-
-    print("\nEvidence comparison completed.")
-    print("Pairs evaluated:", len(results))
-    print("Potential contradictions:", conflicts)
-    print("Potential agreements:", agreements)
-    print("Unresolved pairs:", unresolved)
-    print("Output:", OUTPUT_FILE)
+    print(f"Output: {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
