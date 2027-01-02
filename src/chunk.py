@@ -103,6 +103,7 @@ def main() -> None:
     db.execute("CREATE TABLE chunks (row INTEGER PRIMARY KEY, paper_id TEXT, "
                "title TEXT, source TEXT, text TEXT)")
     seen, row, empty = set(), 0, 0
+    db.execute("CREATE TABLE papers (paper_id TEXT PRIMARY KEY, meta TEXT)")
     for record in read_records(Path(args.input)):
         paper_id = next((str(record[k]) for k in ID_KEYS if record.get(k)), None)
         if paper_id is None:
@@ -128,6 +129,10 @@ def main() -> None:
         db.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?)",
                        [(row + i, paper_id, title, s, t)
                         for i, (s, t) in enumerate(pieces)])
+        # Insert paper metadata
+        meta = {k: v for k, v in record.items() if k not in (*BODY_KEYS, "abstract")}
+        db.execute("INSERT INTO papers VALUES (?, ?)",
+        (paper_id, json.dumps(meta, ensure_ascii=False)))
         row += len(pieces)
         if len(seen) % 5_000 == 0:
             db.commit()
