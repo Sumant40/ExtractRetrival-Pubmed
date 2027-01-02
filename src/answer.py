@@ -177,7 +177,7 @@ def main() -> None:
         q.strip() for q in Path(args.questions).read_text("utf-8").splitlines()
         if q.strip()]
 
-    from spark_task2.llm import LLM
+    from src.llm import LLM
     index = tantivy.Index.open(args.index)
     reranker = Reranker(args.reranker)  # loaded first so the LLM fits around it
     llm = LLM(args.llm)
